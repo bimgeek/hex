@@ -190,8 +190,8 @@ impl Hotkeys {
             .find_map(DictationHotkey::recording_cancel)
     }
 
-    /// Whether a held capture takes Escape at `now`, for the tap to keep it
-    /// from the app in front.
+    /// Whether an active dictation takes Escape at `now`, for the tap to keep
+    /// it from the app in front.
     pub(super) fn takes_escape(&self, now: CaptureInstant) -> bool {
         Shortcut::all()
             .filter_map(|shortcut| self.machine(shortcut))
@@ -302,8 +302,8 @@ impl Hotkeys {
             machine.set_cancel(Some(extra_cancel));
             machine.set_cancel_in_any_mode(true);
         }
-        // Labs › Middle mouse dictation: Escape cancels any hands-free
-        // capture, whichever input started it.
+        // Labs › Middle mouse dictation: Escape also cancels hands-free
+        // captures in Toggle or extra-shortcut modes.
         let escape_cancels_lock = crate::labs::middle_mouse_dictation();
         for machine in self.machines() {
             machine.set_escape_cancels_lock(escape_cancels_lock);

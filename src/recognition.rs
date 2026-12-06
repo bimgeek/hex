@@ -1074,10 +1074,11 @@ pub fn listen(
         let capture_escape = capture_host.is_some() && capture_shortcut.takes_escape();
         #[cfg(not(hex_capture))]
         let capture_escape = false;
-        // A held Hold capture takes Escape once it is past the hold threshold;
-        // Toggle's cancel key (and Caps Lock / extra rows' cancel keys) is
-        // Hex's only while its recording runs. During a programmatic capture
-        // the listener ignores every key, so the policy claims nothing.
+        // A Hold capture takes Escape once held past the hold threshold or
+        // locked hands-free; Toggle's cancel key (and Caps Lock / extra rows'
+        // cancel keys) is Hex's only while its recording runs. During a
+        // programmatic capture the listener ignores every key, so the policy
+        // claims nothing.
         input_monitor.set_tap_policy(TapPolicy::for_listener(
             programmatic.is_some(),
             capture_escape,
@@ -1949,44 +1950,61 @@ mod tests {
         assert!(!hotkeys.dictation.is_locked());
     }
 
-    /// With the lab on, Escape cancels a hands-free capture even in Hold
-    /// mode, and the tap keeps it from the app; off, Hold mode's lock has no
-    /// cancel, as before.
+    /// Escape cancels a locked Hold-mode capture by default (double-tap lock,
+    /// CLI start, or middle-mouse long press), and the tap keeps it from the
+    /// app. In Toggle mode with a custom cancel shortcut, Escape stays with
+    /// the app unless Labs › Middle mouse dictation is on.
     #[test]
-    fn escape_cancels_a_hands_free_capture_only_with_middle_mouse_dictation() {
+    fn escape_cancels_a_hands_free_capture_by_default() {
         let base = CaptureInstant::from_nanos(98_000_000_000);
         let at = |ms: u64| base + Duration::from_millis(ms);
-        let escape = InputEvent::Key {
+        let escape_down = InputEvent::Key {
             code: 53,
             down: true,
             flags: 0,
         };
+        let escape_up = InputEvent::Key {
+            code: 53,
+            down: false,
+            flags: 0,
+        };
+
+        // Hold mode: a locked hands-free capture takes Escape by default.
         let mut hotkeys = caps_lock_hotkeys(base, option_binding());
         assert!(hotkeys.middle_mouse_press().is_some());
-        assert!(!hotkeys.takes_escape(at(500)));
-        assert!(hotkeys.process(escape, at(500)).is_empty());
-        assert!(
-            hotkeys
-                .process(
-                    InputEvent::Key {
-                        code: 53,
-                        down: false,
-                        flags: 0,
-                    },
-                    at(550),
-                )
-                .is_empty()
-        );
         assert!(hotkeys.dictation.is_locked());
-
-        hotkeys.dictation.set_escape_cancels_lock(true);
-        assert!(hotkeys.takes_escape(at(600)));
+        assert!(hotkeys.takes_escape(at(500)));
         assert_eq!(
-            hotkeys.process(escape, at(600)),
+            hotkeys.process(escape_down, at(500)),
             [(Shortcut::Dictation, HotkeyAction::CancelShortcut)]
         );
+        assert!(hotkeys.process(escape_up, at(550)).is_empty());
         assert!(!hotkeys.any_recording());
-        assert!(!hotkeys.takes_escape(at(700)));
+        assert!(!hotkeys.takes_escape(at(600)));
+
+        // Toggle mode with a custom cancel key keeps Escape for the app
+        // unless Labs › Middle mouse dictation is on.
+        let custom_cancel = crate::app_settings::RuntimeHotkey {
+            modifiers: HotkeyModifiers::default(),
+            key_code: Some(1),
+        };
+        let mut toggle_hotkeys = caps_lock_hotkeys(base, option_binding());
+        toggle_hotkeys.dictation.set_toggle(true);
+        toggle_hotkeys.dictation.set_cancel(Some(custom_cancel));
+        assert!(toggle_hotkeys.middle_mouse_press().is_some());
+        assert!(!toggle_hotkeys.takes_escape(at(500)));
+        assert!(toggle_hotkeys.process(escape_down, at(500)).is_empty());
+        assert!(toggle_hotkeys.process(escape_up, at(550)).is_empty());
+        assert!(toggle_hotkeys.dictation.is_locked());
+
+        toggle_hotkeys.dictation.set_escape_cancels_lock(true);
+        assert!(toggle_hotkeys.takes_escape(at(600)));
+        assert_eq!(
+            toggle_hotkeys.process(escape_down, at(600)),
+            [(Shortcut::Dictation, HotkeyAction::CancelShortcut)]
+        );
+        assert!(!toggle_hotkeys.any_recording());
+        assert!(!toggle_hotkeys.takes_escape(at(700)));
     }
 
     #[test]
@@ -2062,7 +2080,7 @@ mod tests {
         assert!(!TapPolicy::for_listener(true, false, true, None).takes_escape());
         assert!(TapPolicy::for_listener(false, true, false, None).takes_escape());
         assert!(TapPolicy::for_listener(false, false, true, None).takes_escape());
-        // A hands-free dictation never takes Escape from the app (#786).
+        // When neither Annotate nor dictation claims Escape, it stays with the app.
         assert!(!TapPolicy::for_listener(false, false, false, None).takes_escape());
     }
 

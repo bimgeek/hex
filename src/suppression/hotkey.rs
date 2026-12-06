@@ -13,7 +13,8 @@ pub enum HotkeyAction {
     /// Hex ended the recording: its input was lost or suspended.
     Cancel,
     /// A cancel shortcut discarded the recording: Toggle's, an extra row's,
-    /// or Escape while a Hold capture is held.
+    /// or Escape on a Hold capture (held past the hold threshold or locked
+    /// hands-free).
     CancelShortcut,
     PasteLast,
     /// Labs › Model switch shortcut: swap the dictation model with the saved
@@ -237,9 +238,10 @@ pub struct DictationHotkey {
     /// Cancel works in every trigger mode, not only under Toggle: an extra
     /// dictation shortcut has its own mode and always takes its cancel key.
     cancel_in_any_mode: bool,
-    /// Labs › Middle mouse dictation: Escape cancels this machine's
-    /// hands-free capture in every trigger mode, and the tap keeps it from
-    /// the app in front.
+    /// Labs › Middle mouse dictation: Escape also cancels this machine's
+    /// hands-free capture in Toggle or extra-shortcut modes where another
+    /// cancel key may be configured, and the tap keeps it from the app in
+    /// front.
     escape_cancels_lock: bool,
     /// Labs › Tap or hold, read at each Toggle release: a press held past
     /// the hold threshold finishes on release instead of locking.
@@ -337,25 +339,26 @@ impl DictationHotkey {
             .flatten()
     }
 
-    /// Hold mode's cancel: Escape while the shortcut is still held, once the
-    /// hold threshold made the press Hex's. Earlier, Escape may belong to a
-    /// chord such as Option-Escape; a hands-free capture never takes it, as
-    /// Escape there may be meant for the app in front (#786).
+    /// Hold mode's held cancel: Escape while the shortcut is still held, once
+    /// the hold threshold made the press Hex's. Earlier, Escape may belong to a
+    /// chord such as Option-Escape.
     fn escape_cancels_hold(&self, now: CaptureInstant) -> bool {
         !self.toggle
             && matches!(self.state, State::Recording { started_at, .. }
                 if now.duration_since(started_at) >= MINIMUM_HOLD_DURATION)
     }
 
-    /// Labs › Middle mouse dictation's cancel: Escape while this machine
-    /// records hands-free, whichever input locked it.
+    /// Hands-free cancel: Escape cancels a locked Hold-mode capture (double-tap
+    /// lock, double-tap only, hover lock, or CLI start) by default, and also
+    /// cancels Toggle or extra-shortcut captures while Labs › Middle mouse
+    /// dictation is on.
     fn escape_cancels_locked(&self) -> bool {
-        self.escape_cancels_lock && self.is_locked()
+        self.is_locked() && ((!self.toggle && !self.cancel_in_any_mode) || self.escape_cancels_lock)
     }
 
     /// Whether the tap keeps Escape from the app in front at `now`: it
-    /// cancels this machine's held capture, or its hands-free one while
-    /// Labs › Middle mouse dictation is on.
+    /// cancels this machine's held Hold capture past the hold threshold, or a
+    /// locked hands-free capture when Escape cancels it.
     pub fn takes_escape(&self, now: CaptureInstant) -> bool {
         self.escape_cancels_hold(now) || self.escape_cancels_locked()
     }
@@ -368,7 +371,6 @@ impl DictationHotkey {
             State::Locked if self.toggle || self.cancel_in_any_mode => {
                 "the cancel shortcut is another key"
             }
-            State::Locked => "a hands-free capture in Hold mode has no cancel",
             _ => return,
         };
         let after_press_ms = match self.state {
@@ -1026,7 +1028,8 @@ impl DictationHotkey {
         let extra_modifiers = flags.is_some_and(|flags| {
             self.binding.required_modifiers_down(flags) && !self.binding.exact_modifiers(flags)
         });
-        // Escape is never a chord: it cancels only a held capture, above (#786).
+        // Escape is never a chord: it cancels held (past the hold threshold) or
+        // locked captures above.
         let chord_key_down = unrelated_key_down
             && !matches!(
                 event,

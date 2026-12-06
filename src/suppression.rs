@@ -292,7 +292,8 @@ pub enum TapPolicy {
     /// Extra keys claimed by an active capture or dictation.
     Claim {
         /// Keep Escape from the app in front (held Hold dictation past the
-        /// hold threshold, or Annotate's pre-start shortcut / picker).
+        /// hold threshold, locked hands-free dictation, or Annotate's
+        /// pre-start shortcut / picker).
         takes_escape: bool,
         /// Keep the recording machine's cancel shortcut from the app in front.
         cancel: Option<RuntimeHotkey>,
@@ -306,13 +307,13 @@ impl TapPolicy {
     pub fn for_listener(
         programmatic: bool,
         capture_escape: bool,
-        held_dictation_escape: bool,
+        dictation_escape: bool,
         recording_cancel: Option<RuntimeHotkey>,
     ) -> Self {
         if programmatic {
             return Self::None;
         }
-        let takes_escape = capture_escape || held_dictation_escape;
+        let takes_escape = capture_escape || dictation_escape;
         if !takes_escape && recording_cancel.is_none() {
             Self::None
         } else {

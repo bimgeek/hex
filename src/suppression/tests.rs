@@ -1420,7 +1420,7 @@ fn stale_press_requires_a_neutral_keyboard_after_the_tracked_keys() {
 }
 
 #[test]
-fn stale_press_finishes_a_lock_and_leaves_escape_unchanged() {
+fn stale_press_finishes_a_lock_and_escape_cancels_it() {
     let now = capture_time();
     let option = InputEvent::Flags(OPTION_KEY_MASK);
     let neutral = InputEvent::Flags(NO_FLAGS);
@@ -1450,18 +1450,27 @@ fn stale_press_finishes_a_lock_and_leaves_escape_unchanged() {
         Some(HotkeyAction::Start)
     );
 
-    // Escape leaves a lock that tracks a stale key recording.
+    // Escape cancels a lock even when it still tracks a stale key, and the
+    // next shortcut press still starts cleanly.
     let mut hotkey = test_hotkey(false, now);
     assert!(hotkey.lock());
     let released = command_tab(&mut hotkey, now);
     assert_eq!(
         hotkey.process(escape(true), released + Duration::from_millis(50)),
+        Some(HotkeyAction::CancelShortcut)
+    );
+    assert!(!hotkey.is_recording());
+    assert_eq!(
+        hotkey.process(escape(false), released + Duration::from_millis(100)),
         None
     );
-    assert!(hotkey.is_locked());
+    assert_eq!(
+        hotkey.process(option, released + Duration::from_millis(200)),
+        Some(HotkeyAction::Start)
+    );
 
     // After a resynchronized press, double-tap lock behaves as it does for
-    // any fresh press, and Escape ends nothing.
+    // any fresh press, and Escape cancels it.
     let mut hotkey = test_hotkey(false, now);
     let released = command_tab(&mut hotkey, now);
     let first = released + Duration::from_millis(30);
@@ -1471,13 +1480,13 @@ fn stale_press_finishes_a_lock_and_leaves_escape_unchanged() {
     assert_eq!(hotkey.process(option, ms(180)), Some(HotkeyAction::Start));
     assert_eq!(hotkey.process(neutral, ms(260)), None);
     assert!(hotkey.is_locked());
-    assert_eq!(hotkey.process(escape(true), ms(1_000)), None);
-    assert_eq!(hotkey.process(escape(false), ms(1_050)), None);
-    assert!(hotkey.is_locked());
     assert_eq!(
-        hotkey.process(option, ms(2_000)),
-        Some(HotkeyAction::Finish)
+        hotkey.process(escape(true), ms(1_000)),
+        Some(HotkeyAction::CancelShortcut)
     );
+    assert_eq!(hotkey.process(escape(false), ms(1_050)), None);
+    assert!(!hotkey.is_recording());
+    assert_eq!(hotkey.process(option, ms(2_000)), Some(HotkeyAction::Start));
 }
 
 #[test]
@@ -2763,8 +2772,8 @@ fn toggle_mode_escape_leaves_a_locked_capture_recording() {
 }
 
 /// Toggle's cancel shortcut discards a toggled recording, held or
-/// locked; Hold mode has none (only Escape on a held capture), and idle it
-/// does nothing.
+/// locked; Hold mode has no configurable cancel shortcut (it uses Escape on a
+/// held or locked capture), and idle it does nothing.
 #[test]
 fn the_cancel_shortcut_discards_only_a_toggled_recording() {
     let now = capture_time();
@@ -2814,8 +2823,8 @@ fn the_cancel_shortcut_discards_only_a_toggled_recording() {
         Some(HotkeyAction::CancelShortcut)
     );
 
-    // Hold mode: no cancel shortcut, even with a binding; Escape cancels
-    // only a held capture past the hold threshold.
+    // Hold mode: no configurable cancel shortcut, even with a binding; Escape
+    // cancels a held capture past the hold threshold or a locked capture.
     let mut hotkey = test_hotkey(true, now);
     hotkey.set_cancel(cancel);
     let held_escape = InputEvent::Key {
@@ -2879,18 +2888,18 @@ fn an_extra_mode_sets_its_trigger_switches() {
     assert!(!modifier_only.double_tap_only);
 }
 
-/// A machine set to cancel in any mode takes its cancel binding while a
-/// locked Hold-or-double-tap capture records; an ordinary machine keeps
-/// ignoring it.
+/// A machine set to cancel in any mode takes its configured cancel binding
+/// while a locked Hold-or-double-tap capture records; an ordinary Hold machine
+/// keeps ignoring a custom cancel binding.
 #[test]
 fn a_cancel_in_any_mode_machine_takes_its_cancel_in_hold_mode() {
     let now = capture_time();
-    let escape = |flags| InputEvent::Key {
-        code: ESCAPE_KEY_CODE,
+    let custom_key = |flags| InputEvent::Key {
+        code: 1,
         down: true,
         flags,
     };
-    let cancel = HotkeyBinding::cancel_default().runtime();
+    let cancel = key_binding(1);
     let option = |hotkey: &mut DictationHotkey, at: CaptureInstant| {
         hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), at)
     };
@@ -2914,23 +2923,28 @@ fn a_cancel_in_any_mode_machine_takes_its_cancel_in_hold_mode() {
         assert!(hotkey.is_locked());
     };
 
-    // A Hold machine never takes its cancel while the shortcut is held.
+    // A Hold machine never takes a custom cancel binding while held or locked.
     let mut plain = test_hotkey(false, now);
     plain.set_cancel(Some(cancel));
     assert_eq!(option(&mut plain, now), Some(HotkeyAction::Start));
     assert_eq!(
-        plain.process(escape(OPTION_KEY_MASK), now + Duration::from_millis(50)),
+        plain.process(
+            InputEvent::Key {
+                code: ESCAPE_KEY_CODE,
+                down: true,
+                flags: OPTION_KEY_MASK,
+            },
+            now + Duration::from_millis(50),
+        ),
         None
     );
     assert!(plain.is_recording());
 
-    // A lock is hands-free, but only the flag lets a non-toggle machine
-    // take the cancel.
     let mut locked = test_hotkey(false, now);
     locked.set_cancel(Some(cancel));
     lock(&mut locked);
     assert_eq!(
-        locked.process(escape(NO_FLAGS), now + Duration::from_millis(200)),
+        locked.process(custom_key(NO_FLAGS), now + Duration::from_millis(400)),
         None
     );
     assert!(locked.is_recording());
@@ -2940,7 +2954,7 @@ fn a_cancel_in_any_mode_machine_takes_its_cancel_in_hold_mode() {
     extra.set_cancel_in_any_mode(true);
     lock(&mut extra);
     assert_eq!(
-        extra.process(escape(NO_FLAGS), now + Duration::from_millis(200)),
+        extra.process(custom_key(NO_FLAGS), now + Duration::from_millis(400)),
         Some(HotkeyAction::CancelShortcut)
     );
     assert!(!extra.is_recording());
@@ -4631,9 +4645,10 @@ fn return_after_the_hold_threshold_keeps_a_held_capture() {
     }
 }
 
-/// Escape while the Hold shortcut is held past the threshold cancels it, with
-/// the shortcut's modifier still in its flags; earlier it may be
-/// Option-Escape, and a hands-free capture never takes it (#786).
+/// Escape cancels a Hold capture once held past the hold threshold (with the
+/// shortcut's modifier still in its flags) or once locked hands-free by a
+/// double tap. Before the hold threshold, Escape may be Option-Escape; Toggle
+/// keeps its own cancel shortcut.
 #[test]
 fn escape_cancels_a_held_capture_after_the_hold_threshold() {
     let now = capture_time();
@@ -4656,25 +4671,83 @@ fn escape_cancels_a_held_capture_after_the_hold_threshold() {
     assert_eq!(hotkey.process(escape(false), ms(1_250)), None);
     assert_eq!(hotkey.process(InputEvent::Flags(NO_FLAGS), ms(1_400)), None);
 
-    // A double-tap lock is hands-free: Escape stays with the app.
+    // A double-tap lock in Hold mode takes Escape and cancels by default.
     let mut hotkey = test_hotkey(false, now);
     hotkey.set_double_tap_enabled(true);
     hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), now);
     hotkey.process(InputEvent::Flags(NO_FLAGS), ms(80));
     hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), ms(180));
     hotkey.process(InputEvent::Flags(NO_FLAGS), ms(260));
-    assert!(hotkey.is_recording());
-    assert!(!hotkey.takes_escape(ms(2_000)));
+    assert!(hotkey.is_locked());
+    assert!(hotkey.takes_escape(ms(2_000)));
     let plain_escape = |down| option_key(ESCAPE_KEY_CODE, down, NO_FLAGS);
-    assert_eq!(hotkey.process(plain_escape(true), ms(2_000)), None);
-    assert!(hotkey.is_recording());
+    assert_eq!(
+        hotkey.process(plain_escape(true), ms(2_000)),
+        Some(HotkeyAction::CancelShortcut)
+    );
+    assert!(!hotkey.is_recording());
+    assert!(!hotkey.takes_escape(ms(2_000)));
+    assert_eq!(hotkey.process(plain_escape(false), ms(2_050)), None);
+    assert_eq!(
+        hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), ms(2_500)),
+        Some(HotkeyAction::Start)
+    );
 
-    // Toggle keeps its own cancel shortcut.
+    // Toggle keeps its own cancel shortcut, held or locked.
     let mut hotkey = toggle_hotkey(now, false);
     hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), now);
     assert!(!hotkey.takes_escape(ms(1_000)));
     assert_eq!(hotkey.process(escape(true), ms(1_000)), None);
     assert!(hotkey.is_recording());
+    hotkey.process(escape(false), ms(1_050));
+    hotkey.process(InputEvent::Flags(NO_FLAGS), ms(1_100));
+    assert!(hotkey.is_locked());
+    assert!(!hotkey.takes_escape(ms(2_000)));
+    assert_eq!(hotkey.process(plain_escape(true), ms(2_000)), None);
+    assert!(hotkey.is_locked());
+}
+
+/// Escape cancels a double-tap-only locked capture by default and returns the
+/// machine to idle so the next double tap starts cleanly.
+#[test]
+fn escape_cancels_a_double_tap_only_capture() {
+    let now = capture_time();
+    let ms = |offset| now + Duration::from_millis(offset);
+    let mut hotkey = DictationHotkey::with_binding(false, now, true, shift_space_binding());
+    hotkey.set_double_tap_only(true);
+    assert_eq!(hotkey.process(shift_space_event(true), now), None);
+    assert_eq!(hotkey.process(shift_space_event(false), ms(60)), None);
+    assert!(!hotkey.takes_escape(ms(100)));
+    assert_eq!(hotkey.process(shift_space_event(true), ms(140)), None);
+    assert_eq!(
+        hotkey.process(shift_space_event(false), ms(200)),
+        Some(HotkeyAction::Start)
+    );
+    assert!(hotkey.is_locked());
+    assert!(hotkey.takes_escape(ms(300)));
+
+    let escape = |down| InputEvent::Key {
+        code: ESCAPE_KEY_CODE,
+        down,
+        flags: NO_FLAGS,
+    };
+    assert_eq!(
+        hotkey.process(escape(true), ms(300)),
+        Some(HotkeyAction::CancelShortcut)
+    );
+    assert!(!hotkey.is_recording());
+    assert!(!hotkey.takes_escape(ms(300)));
+    assert_eq!(hotkey.process(escape(false), ms(350)), None);
+
+    // A fresh double tap starts again.
+    assert_eq!(hotkey.process(shift_space_event(true), ms(1_000)), None);
+    assert_eq!(hotkey.process(shift_space_event(false), ms(1_060)), None);
+    assert_eq!(hotkey.process(shift_space_event(true), ms(1_140)), None);
+    assert_eq!(
+        hotkey.process(shift_space_event(false), ms(1_200)),
+        Some(HotkeyAction::Start)
+    );
+    assert!(hotkey.is_locked());
 }
 
 #[test]
@@ -5485,10 +5558,9 @@ fn a_switch_press_never_strands_a_capture() {
     );
 }
 
-/// Labs › Middle mouse dictation's Escape on a hands-free capture follows
-/// Labs › Confirm long cancels like every other cancel: on a capture past
-/// the long-recording threshold, the first Escape asks and the second
-/// cancels.
+/// Escape on a locked hands-free capture follows Labs › Confirm long cancels
+/// like every other cancel: on a capture past the long-recording threshold,
+/// the first Escape asks and the second cancels.
 #[test]
 fn escape_on_a_long_hands_free_capture_asks_first_with_confirm_long_cancels() {
     let now = capture_time();
@@ -5499,7 +5571,6 @@ fn escape_on_a_long_hands_free_capture_asks_first_with_confirm_long_cancels() {
     };
     let mut hotkey =
         DictationHotkey::new(now, false, crate::app_settings::RuntimeHotkey::default());
-    hotkey.set_escape_cancels_lock(true);
     hotkey.confirm_long_cancels = || true;
     assert!(hotkey.lock());
     let Some(started) = std::time::Instant::now()
